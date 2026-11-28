@@ -8,7 +8,7 @@
 import { formatTokenId, type WordToken } from "./types.js";
 
 // Node 22 always ships Intl.Segmenter; no fallback by design.
-const segmenter = new (Intl as any).Segmenter("en", { granularity: "word" });
+const segmenter = new (Intl as any).Segmenter(undefined, { granularity: "word" });
 
 export function tokenize(raw: string): WordToken[] {
   if (!raw) return [];
@@ -31,11 +31,22 @@ export function tokenize(raw: string): WordToken[] {
 }
 
 /**
- * Tagged form sent to Jev as state, e.g.
- * "W000|The W001|meeting W002|is".
+ * Annotated form sent to Jev as state, e.g.
+ * "[0]The [1]meeting [2]is".
+ * Inserts "[n]" immediately before each word without otherwise modifying
+ * the original transcript (punctuation preserved verbatim).
  */
-export function toTaggedTranscript(tokens: WordToken[]): string {
-  return tokens.map((t) => `${t.id}|${t.text}`).join(" ");
+export function toAnnotatedTranscript(raw: string, tokens: WordToken[]): string {
+  if (tokens.length === 0) return raw;
+  let out = "";
+  let pos = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    out += raw.slice(pos, t.start) + `[${i}]` + raw.slice(t.start, t.end);
+    pos = t.end;
+  }
+  out += raw.slice(pos);
+  return out;
 }
 
 export function indexById(tokens: WordToken[]): Map<string, number> {

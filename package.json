@@ -14,7 +14,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "eval": "vitest run test/metrics.test.ts --reporter=verbose"
+    "eval": "vitest run test/metrics.test.ts --reporter=verbose",
+    "eval:live": "tsx scripts/eval-live.ts",
+    "eval:candidates": "tsx scripts/eval-candidates.ts",
+    "eval:roles": "tsx scripts/eval-roles.ts"
   },
   "dependencies": {
     "fastify": "^5.3.1",

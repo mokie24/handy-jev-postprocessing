@@ -79,25 +79,6 @@ describe("handy endpoints", () => {
     }
   });
 
-  it("serves exact repeats from cache without reprocessing", async () => {
-    __cache.set("repeat me", "REPEAT ME (cached)");
-    const app = buildApp();
-    const res = await app.inject({
-      method: "POST",
-      url: "/v1/chat/completions",
-      payload: {
-        model: "jev-dictation",
-        messages: [{ role: "user", content: "repeat me" }],
-      },
-    });
-    expect(res.statusCode).toBe(200);
-    const body = res.json() as {
-      choices: Array<{ message: { content: string } }>;
-    };
-    expect(body.choices[0].message.content).toBe("REPEAT ME (cached)");
-    await app.close();
-  });
-
   it("shares one run between concurrent identical transcripts", async () => {
     const saved = process.env.OPENROUTER_API_KEY;
     delete process.env.OPENROUTER_API_KEY;

@@ -2,12 +2,12 @@
  * OpenRouter Decisions client for TypeSafe Jev.
  *
  * POST https://openrouter.ai/api/alpha/decisions
- * Body: { model, state: { raw_transcript, tagged_transcript }, questions }
+ * Body: { model, state: { transcript }, questions }
  * Six `choice` questions are asked in one request; no LLM generates text.
  */
 import { z } from "zod";
-import { toTaggedTranscript } from "./tokenizer.js";
-import type { JevDecision, Operation, WordToken } from "./types.js";
+import { toAnnotatedTranscript } from "./tokenizer.js";
+import type { JevDecision, Operation, SelectedValue, WordToken } from "./types.js";
 
 export const DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions";
 
@@ -52,77 +52,93 @@ interface ChoiceQuestion {
   criteria: Record<string, string>;
 }
 
-function tokenCriteria(tokens: WordToken[]): Record<string, string> {
+/**
+ * Shared compact criteria object for every span question: bare numeric IDs
+ * plus "none", with bare word values (not repeated sentences). Live
+ * measurement showed null values leave Jev under-confident on spans
+ * (~0.45) and confusing repair markers with replacement starts, while bare
+ * words restore confident, correct spans at ~+250 input tokens — still well
+ * below the old duplicated-transcript format. The annotated transcript in
+ * state carries positions; the values re-ground each ID.
+ */
+function spanCriteria(tokens: WordToken[]): Record<string, string> {
   const criteria: Record<string, string> = {};
-  for (const t of tokens) {
-    // Values stay minimal on purpose: the tagged transcript in state already
-    // maps every ID to its word, so repeating it here would only burn input
-    // tokens. Keys (the IDs + "none") are what Jev chooses among.
-    criteria[t.id] = `"${t.text}"`;
-  }
+  tokens.forEach((t, i) => {
+    criteria[String(i)] = t.text;
+  });
   criteria["none"] = "No span.";
   return criteria;
 }
 
 export function buildQuestions(tokens: WordToken[]): Record<string, ChoiceQuestion> {
-  // Note: the full ID list is NOT repeated here — the question criteria keys
-  // already enumerate every token ID, and the tagged transcript maps them.
-  const spanNote = `Answer a listed token ID or "none".`;
+  const criteria = spanCriteria(tokens);
   return {
-    operation: {
+    op: {
       type: "choice",
       instructions:
         "What single repair/formatting decision fits this transcript? When unsure, choose keep. " +
         "keep = intentional speech, nothing to change. " +
-        "replace_from_source = later words replace earlier words (e.g. 'Thursday, sorry, Friday'; 'four tickets. No, three.'). " +
+        "replace = later words replace earlier words (e.g. 'Thursday, sorry, Friday'; 'four tickets. No, three.'). " +
         "delete = abandoned false start or filler gone entirely, or for a repeated word ONLY the extra copy. " +
-        "paragraph_break/line_break/bullet_break = real spoken formatting command (e.g. 'Project update new paragraph migration is complete.' is a paragraph_break on 'new paragraph'; but 'The button should display the words new paragraph.' is keep). " +
-        "unsupported = needs generated wording or absent context.",
+        "paragraph/line/bullet = real spoken formatting command (e.g. 'Project update new paragraph migration is complete.' is a paragraph on 'new paragraph'; but 'The button should display the words new paragraph.' is keep).",
       criteria: {
-        keep: "Intentional speech, nothing to change — even with actually/sorry/no/very.",
-        replace_from_source: "Later words replace earlier words.",
-        delete:
-          "An abandoned false start or clear filler that should disappear entirely, or — for a repeated word — ONLY the extra copy (one instance must remain, e.g. in 'I I think' delete just one 'I').",
-        paragraph_break: "Speaker issued an actual 'new paragraph' formatting command.",
-        line_break: "Speaker issued an actual 'new line' formatting command.",
-        bullet_break: "Speaker issued an actual 'new bullet' / 'bullet point' formatting command.",
-        unsupported:
-          "Requires generated wording or unavailable document context.",
+        keep: "No supported edit; preserve the transcript.",
+        replace: "Later transcript words replace earlier words.",
+        delete: "Remove abandoned, filler, or accidentally repeated speech.",
+        paragraph: "A spoken paragraph-break command.",
+        line: "A spoken line-break command.",
+        bullet: "A spoken new-bullet command.",
       },
     },
-    target_start: {
-      type: "choice",
-      instructions: `First token of the earlier material to replace/delete, or of a spoken command. Only mark genuinely abandoned material or a real command. ${spanNote}`,
-      criteria: tokenCriteria(tokens),
-    },
-    target_end: {
-      type: "choice",
-      instructions: `Last token of ONLY the earlier material/command — usually the SAME token as target_start (repetition: never span both copies). 'none' only when no target exists. Never include other sentence words in the target: neither words after the repair ('at three') nor words between target and repair ('tickets', 'copies') — they belong to the kept sentence. ${spanNote}`,
-      criteria: tokenCriteria(tokens),
-    },
-    source_start: {
-      type: "choice",
-      instructions: `For replace_from_source only: first token of the later wording that should replace the target. Must occur AFTER the target. Otherwise "none". ${spanNote}`,
-      criteria: tokenCriteria(tokens),
-    },
-    source_end: {
-      type: "choice",
-      instructions: `For replace_from_source only: last token of ONLY the later replacement wording — usually a SINGLE word; do NOT include trailing words that belong to the rest of the sentence. Otherwise "none". ${spanNote}`,
-      criteria: tokenCriteria(tokens),
-    },
-    cleanup_start: {
+    a: {
       type: "choice",
       instructions:
-        `For replace_from_source only: first token of the later repair fragment to remove after copying (e.g. in "Thursday, sorry, Friday" cleanup starts at "sorry"; if no repair marker, equals source_start). Otherwise "none". ${spanNote}`,
-      criteria: tokenCriteria(tokens),
+        "First token of the earlier material to replace/delete, or of a spoken command. Only mark genuinely abandoned material (for a repeated word: the extra copy) or a real command. When the operation is not keep, answer a token ID here — never \"none\".",
+      criteria,
     },
+    b: {
+      type: "choice",
+      instructions:
+        "Last token of ONLY the earlier material/command — usually the SAME token as the first (repetition: never span both copies). 'none' only when no target exists. Never include other sentence words in the target: neither words after the repair ('at three') nor words between target and repair ('tickets') — they belong to the kept sentence.",
+      criteria,
+    },
+    c: {
+      type: "choice",
+      instructions:
+        "For replace only: first token of the later replacement wording itself — never a repair-marker word like sorry/no/actually (that belongs to e). Must occur AFTER the target. Otherwise \"none\".",
+      criteria,
+    },
+    d: {
+      type: "choice",
+      instructions:
+        "For replace only: last token of ONLY the later replacement wording — usually a SINGLE word; do NOT include trailing words that belong to the rest of the sentence. Otherwise \"none\".",
+      criteria,
+    },
+    e: {
+      type: "choice",
+      instructions:
+        "For replace only: first token of the later repair fragment to remove after copying (e.g. in \"Thursday, sorry, Friday\" cleanup starts at \"sorry\"; if no repair marker, equals the replacement start). Otherwise \"none\".",
+      criteria,
+    },
+  };
+}
+
+export function buildRequestBody(
+  rawTranscript: string,
+  tokens: WordToken[],
+  model: string,
+): { model: string; state: { transcript: string }; questions: Record<string, ChoiceQuestion> } {
+  return {
+    model,
+    state: { transcript: toAnnotatedTranscript(rawTranscript, tokens) },
+    questions: buildQuestions(tokens),
   };
 }
 
 function asChoice(
   answers: Record<string, unknown>,
   name: string,
-): { choice: string; confidence: number; probabilities?: Record<string, number> } | null {
+): SelectedValue | null {
   const a = answers[name] as
     | { type?: string; choice?: unknown; confidence?: unknown; probabilities?: unknown }
     | undefined;
@@ -135,17 +151,16 @@ function asChoice(
     a.probabilities && typeof a.probabilities === "object"
       ? (a.probabilities as Record<string, number>)
       : undefined;
-  return { choice: a.choice, confidence, probabilities };
+  return { value: a.choice, confidence, probabilities };
 }
 
 const VALID_OPS: Operation[] = [
   "keep",
-  "replace_from_source",
+  "replace",
   "delete",
-  "paragraph_break",
-  "line_break",
-  "bullet_break",
-  "unsupported",
+  "paragraph",
+  "line",
+  "bullet",
 ];
 
 /**
@@ -158,12 +173,7 @@ export async function decideWithJev(
   opts: DecideOptions,
 ): Promise<JevDecision> {
   if (!opts.apiKey) throw new Error("missing OPENROUTER_API_KEY");
-  const tagged = toTaggedTranscript(tokens);
-  const body = {
-    model: opts.model,
-    state: { raw_transcript: rawTranscript, tagged_transcript: tagged },
-    questions: buildQuestions(tokens),
-  };
+  const body = buildRequestBody(rawTranscript, tokens, opts.model);
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs);
@@ -195,27 +205,25 @@ export async function decideWithJev(
   if (!parsed.success) throw new Error("malformed decisions response");
 
   const answers = parsed.data.answers as Record<string, unknown>;
-  const op = asChoice(answers, "operation");
-  if (!op || !VALID_OPS.includes(op.choice as Operation)) {
+  const op = asChoice(answers, "op");
+  if (!op || !VALID_OPS.includes(op.value as Operation)) {
     throw new Error("malformed operation answer");
   }
-  const tS = asChoice(answers, "target_start");
-  const tE = asChoice(answers, "target_end");
-  const sS = asChoice(answers, "source_start");
-  const sE = asChoice(answers, "source_end");
-  const cS = asChoice(answers, "cleanup_start");
-  if (!tS || !tE || !sS || !sE || !cS) {
+  const a = asChoice(answers, "a");
+  const b = asChoice(answers, "b");
+  const c = asChoice(answers, "c");
+  const d = asChoice(answers, "d");
+  const e = asChoice(answers, "e");
+  if (!a || !b || !c || !d || !e) {
     throw new Error("malformed span answers");
   }
   return {
-    operation: op.choice as Operation,
-    target_start: tS.choice,
-    target_end: tE.choice,
-    source_start: sS.choice,
-    source_end: sE.choice,
-    cleanup_start: cS.choice,
-    confidence: op.confidence,
-    probabilities: op.probabilities,
+    op,
+    a,
+    b,
+    c,
+    d,
+    e,
     usage: parsed.data.usage
       ? {
           input_tokens: parsed.data.usage.input_tokens,

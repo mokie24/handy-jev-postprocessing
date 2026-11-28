@@ -49,10 +49,43 @@
     "notes": "needs two repair iterations"
   },
   {
+    "name": "repair-ellipsis",
+    "kind": "correction",
+    "input": "Well... Thursday, sorry, Friday.",
+    "expected": "Well... Friday.",
+    "notes": "ellipsis must survive seam-only cleanup"
+  },
+  {
+    "name": "repair-umlaut",
+    "kind": "correction",
+    "input": "Wir fahren nach München, sorry, Berlin.",
+    "expected": "Wir fahren nach Berlin.",
+    "notes": "Unicode kept-words detection"
+  },
+  {
+    "name": "repair-accent",
+    "kind": "correction",
+    "input": "José kommt Donnerstag, sorry Freitag.",
+    "expected": "José kommt Freitag.",
+    "notes": "Unicode tokens"
+  },
+  {
     "name": "negative-actually",
     "kind": "unchanged",
     "input": "It was actually a very useful meeting.",
     "expected": "It was actually a very useful meeting."
+  },
+  {
+    "name": "negative-actually-correct",
+    "kind": "unchanged",
+    "input": "This is actually correct.",
+    "expected": "This is actually correct."
+  },
+  {
+    "name": "negative-quoted-sorry",
+    "kind": "unchanged",
+    "input": "She said \"sorry, Friday.\"",
+    "expected": "She said \"sorry, Friday.\""
   },
   {
     "name": "negative-want",

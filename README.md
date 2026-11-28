@@ -51,14 +51,11 @@ passthrough echo — use that to confirm Handy can send/receive before wiring Je
 
 ## How it works
 
-1. **Tokenize without changing text** (`src/tokenizer.ts`, `Intl.Segmenter` word granularity). Each word gets `W000…` + exact `start/end` offsets. State sent to Jev: `{raw_transcript, tagged_transcript: "W000|The …"}`.
-2. **One Jev Decisions request** (`src/openrouter.ts`, `POST https://openrouter.ai/api/alpha/decisions`, `model=typesafe/jev-1.13`). Six `choice` questions in one call: `operation` (`keep`/`replace_from_source`/`delete`/`paragraph_break`/`line_break`/`bullet_break`/`unsupported`), `target_start/end`, `source_start/end`, `cleanup_start` (over all token IDs + `none`).
-3. **Deterministic edit** (`src/editor.ts`) using offsets only:
-   - `delete` → remove target span, normalize only directly-affected whitespace/punctuation.
-   - `replace_from_source` → copy exact chars `source_start…source_end` over `target_start…target_end`, then remove `cleanup_start…source_end` (handles `Thursday, sorry, Friday → Friday` and `four … No, three → three`, keeping `tickets` in place).
-   - `paragraph_break`→`\n\n`, `line_break`→`\n`, `bullet_break`→`\n- ` (fixed strings; Jev generates no text).
-4. **Validate + confidence gate** (`src/processor.ts`): IDs exist, ordering valid, source after target, no bad overlap, no `none` where required, plus a veto on deletes that would erase every copy of a repeated word; `operation.confidence >= 0.8` (hardcoded in `src/config.ts`). Anything invalid/unsure → original text.
-5. **Iterate** up to 3 passes for multiple corrections (e.g. `… Thursday, sorry Friday, at five, actually six.` takes two passes, each applied edit followed by a confirm-keep call). Stop when Jev says `keep`.
+1. **Tokenize without changing text** (`src/tokenizer.ts`, `Intl.Segmenter` word granularity, default locale). Each word gets a numeric ID (`0…`) + exact `start/end` offsets. State sent to Jev holds the transcript once, annotated in place: `[0]The [1]meeting [2]is [3]Thursday, [4]sorry, [5]Friday …`.
+2. **Enumerate candidates in code** (`src/candidates.ts`, no AI): repair cues (`sorry`/`no`/`actually`/…), adjacent repetitions (either copy), fillers, formatting phrases, markerless neighbor pairs, plus one preposition-folded target per cue (so `at Thursday, sorry, Friday` can become `Friday` instead of `at Friday`) produce ≤ 12 fully-valid edit options with human-readable descriptions (`replace "four" with "three"; remove "No,"`).
+3. **One Jev Choice** (`src/resolver.ts`, `POST https://openrouter.ai/api/alpha/decisions`, `model=typesafe/jev-1.13`): `K` = keep plus `A/B/…` = candidates. Jev selects; code applies the winner's exact offsets via the same validation + deterministic edit path as the span baseline (`src/editor.ts`: `delete` removes the span, `replace` copies exact chars `c…d` over `a…b` then removes `e…d`, `paragraph`→`\n\n` etc. — all seam-cleaned, Unicode-aware, Jev generates no text).
+4. **Validate + fall back** (`src/processor.ts` still hosts the span baseline for comparison): IDs exist, ordering valid, source after target, no `none` where required, plus the repeated-word delete veto. Malformed/keep/no-op → original text.
+5. **Iterate** up to 3 passes for multiple corrections (e.g. `… Thursday, sorry Friday, at five, actually six.` takes two passes). Stop when Jev picks `keep`. Concurrent identical transcripts share one in-flight run; no persistent result cache.
 
 ## Failure behavior
 
@@ -68,12 +65,14 @@ low confidence, or exception → return the original transcript (ordinary Handy 
 ## Tests & metrics
 
 ```bash
-npm test        # 51 tests: editor, processor (mocked Jev), server, fixtures
-npm run eval    # aggregate over test/fixtures.json
+npm test        # 94 tests: candidates, editor, processor (mocked Jev), server, fixtures
+npm run eval    # aggregate over test/fixtures.json (mocked Jev)
+npm run eval:live  # span baseline through real typesafe/jev-1.13 (needs key; never in npm test)
+npm run eval:candidates  # live baseline vs one-call vs two-call (needs key; never in npm test)
 ```
 
-Fixtures cover the spec minimum (repairs, `I I` deletion, `new paragraph`) plus
-all negative cases (`actually…`, `I don't want Thursday, I want Friday`, `said sorry…`, `Sorry for the delay`, `display the words new paragraph`, `No, I don't…`, `very, very`) and unsupported (`more professional`, `rewrite`, `translate`, `summarize`) — all must remain unchanged. Tracked: exact accuracy, **false changes (most important, must be 0)**, missed corrections, latency.
+Fixtures cover repairs (incl. `Well...` ellipsis and `München`/`José` Unicode cases), `I I` deletion, `new paragraph` plus
+all negative cases (`actually…`, `This is actually correct`, quoted `"sorry, Friday."`, `I don't want Thursday, I want Friday`, `said sorry…`, `Sorry for the delay`, `display the words new paragraph`, `No, I don't…`, `very, very`) and unsupported-style instructions (`more professional`, `rewrite`, `translate`, `summarize`, all expected to stay unchanged via `keep`) — negatives must remain unchanged. Tracked: exact accuracy, **false changes (most important, must be 0)**, missed corrections, latency.
 
 Note: the `new paragraph` fixture preserves source case (`migration`, not `Migration`) — capitalizing would be generated wording, so code keeps the original.
 

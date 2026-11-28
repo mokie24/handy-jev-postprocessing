@@ -31,10 +31,10 @@ export function validateDecision(
   d: JevDecision,
 ): Validation {
   const byId = indexById(tokens);
-  const op = d.operation;
+  const op = d.op.value;
 
-  if (op === "keep" || op === "unsupported") {
-    return { ok: true, reason: `${op}: no edit` };
+  if (op === "keep") {
+    return { ok: true, reason: "keep: no edit" };
   }
 
   const need = (id: string, name: string): Validation | null => {
@@ -45,13 +45,13 @@ export function validateDecision(
 
   if (op === "delete") {
     for (const [id, name] of [
-      [d.target_start, "target_start"],
-      [d.target_end, "target_end"],
+      [d.a.value, "a"],
+      [d.b.value, "b"],
     ] as const) {
       const err = need(id, name);
       if (err) return err;
     }
-    const r = getRange(byId, d.target_start, d.target_end);
+    const r = getRange(byId, d.a.value, d.b.value);
     if (!r) return { ok: false, reason: "delete: bad target ordering" };
     // Conservative veto (bias to keep, never reinterpret): a repetition
     // repair must leave one instance behind. If the whole target span is
@@ -73,39 +73,39 @@ export function validateDecision(
   }
 
   if (
-    op === "paragraph_break" ||
-    op === "line_break" ||
-    op === "bullet_break"
+    op === "paragraph" ||
+    op === "line" ||
+    op === "bullet"
   ) {
     for (const [id, name] of [
-      [d.target_start, "target_start"],
-      [d.target_end, "target_end"],
+      [d.a.value, "a"],
+      [d.b.value, "b"],
     ] as const) {
       const err = need(id, name);
       if (err) return err;
     }
-    const r = getRange(byId, d.target_start, d.target_end);
+    const r = getRange(byId, d.a.value, d.b.value);
     if (!r) return { ok: false, reason: `${op}: bad target ordering` };
     return { ok: true, reason: `${op} ok` };
   }
 
-  if (op === "replace_from_source") {
+  if (op === "replace") {
     for (const [id, name] of [
-      [d.target_start, "target_start"],
-      [d.target_end, "target_end"],
-      [d.source_start, "source_start"],
-      [d.source_end, "source_end"],
-      [d.cleanup_start, "cleanup_start"],
+      [d.a.value, "a"],
+      [d.b.value, "b"],
+      [d.c.value, "c"],
+      [d.d.value, "d"],
+      [d.e.value, "e"],
     ] as const) {
       const err = need(id, name);
       if (err) return err;
     }
-    const t = getRange(byId, d.target_start, d.target_end);
-    const s = getRange(byId, d.source_start, d.source_end);
+    const t = getRange(byId, d.a.value, d.b.value);
+    const s = getRange(byId, d.c.value, d.d.value);
     if (!t) return { ok: false, reason: "replace: bad target ordering" };
     if (!s) return { ok: false, reason: "replace: bad source ordering" };
-    const ci = byId.get(d.cleanup_start)!;
-    const siS = byId.get(d.source_start)!;
+    const ci = byId.get(d.e.value)!;
+    const siS = byId.get(d.c.value)!;
     // cleanup must start at or before source start
     if (ci > siS) return { ok: false, reason: "replace: cleanup after source" };
     // source must occur after target (strictly)
@@ -133,22 +133,65 @@ export function validateDecision(
   return { ok: false, reason: `unknown operation ${op}` };
 }
 
-/** Collapse only directly-affected artefacts: double spaces, space-before-punct, doubled periods/commas. */
-export function normalizeEditedText(s: string): string {
-  let out = s;
-  out = out.replace(/[ \t]{2,}/g, " ");
-  out = out.replace(/[ \t]+([,.;:!?])/g, "$1");
-  out = out.replace(/\.(\s*\.)+/g, ".");
-  out = out.replace(/,(\s*,)+/g, ",");
-  // stray comma left as ", at" from a dropped ", " scaffold is already
-  // removed via middle-drop; this is a last-resort guard for ",\n"-style
-  // leftovers is intentionally NOT applied globally (would risk false
-  // changes), so only fix the clear double-space + orphan cases above.
-  return out.trim();
+/**
+ * Join three parts at the two edit seams, cleaning ONLY seam artefacts:
+ * - duplicate spaces straddling a seam collapse to one (or zero before punct);
+ * - whitespace immediately before punctuation at a seam is removed;
+ * - a punctuation char duplicated directly by the splice (",, " or "..")
+ *   drops one copy.
+ * Everything else — including ellipses and unrelated punctuation elsewhere
+ * in the transcript — is left untouched.
+ */
+export function joinAtEditBoundary(
+  left: string,
+  inserted: string,
+  right: string,
+): string {
+  return joinParts([left, inserted, right]);
+}
+
+/** Join N parts left-to-right, cleaning only each pairwise seam. */
+export function joinParts(parts: string[]): string {
+  return parts.reduce(joinTwo).trim();
+}
+
+function joinTwo(a: string, b: string): string {
+  if (!a) return b;
+  if (!b) return a;
+  let left = a;
+  let right = b;
+  const leftTrailing = /[ \t]$/.test(left);
+  const rightLeading = /^[ \t]/.test(right);
+  const rightStripped = right.replace(/^[ \t]+/, "");
+  if (
+    (leftTrailing || rightLeading) &&
+    /^[,.;:!?]/.test(rightStripped)
+  ) {
+    // Whitespace immediately before punctuation at this seam: drop it.
+    left = left.replace(/[ \t]+$/, "");
+    right = rightStripped;
+  } else if (leftTrailing && rightLeading) {
+    // Duplicate spaces created by the edit: keep one.
+    left = left.replace(/[ \t]+$/, " ");
+    right = right.replace(/^[ \t]+/, "");
+  }
+  // A comma left directly before a full stop at the seam is an artefact of
+  // the splice: ",." never occurs in intended text ("Book three tickets,.").
+  if (left.endsWith(",") && right.startsWith(".")) {
+    left = left.replace(/,$/, "");
+  }
+  // Punctuation duplicated directly by the splice: drop exactly one copy
+  // (one, not the whole run, so an adjacent ellipsis keeps its dots).
+  const lc = left.slice(-1);
+  const rc = right.charAt(0);
+  if ((lc === "." && rc === ".") || (lc === "," && rc === ",")) {
+    right = right.slice(1);
+  }
+  return left + right;
 }
 
 function middleHasWords(middle: string): boolean {
-  return /[A-Za-z0-9]/.test(middle);
+  return /[\p{L}\p{N}]/u.test(middle);
 }
 
 export function applyDelete(
@@ -163,8 +206,10 @@ export function applyDelete(
   const tS = tokens[r.si].start;
   const tE = tokens[r.ei].end;
   if (tS > tE) return null;
-  const raw = text.slice(0, tS) + text.slice(tE);
-  return normalizeEditedText(raw);
+  // Punctuation immediately after the deleted span belonged to that span
+  // ("Hello, um, world." → "Hello, world.", never "Hello, , world.").
+  const right = text.slice(tE).replace(/^[ \t]*[,;:][ \t]*/, "");
+  return joinAtEditBoundary(text.slice(0, tS), "", right);
 }
 
 export function applyReplaceFromSource(
@@ -200,8 +245,7 @@ export function applyReplaceFromSource(
   // kept words — drop it. If it carries kept words (" tickets. "), keep it.
   if (!middleHasWords(middle)) middle = "";
   const suffix = text.slice(sE);
-  const raw = prefix + replacement + middle + suffix;
-  return normalizeEditedText(raw);
+  return joinParts([prefix, replacement, middle, suffix]);
 }
 
 export function applyFormatBreak(
@@ -209,7 +253,7 @@ export function applyFormatBreak(
   tokens: WordToken[],
   targetStartId: string,
   targetEndId: string,
-  op: "paragraph_break" | "line_break" | "bullet_break",
+  op: "paragraph" | "line" | "bullet",
 ): string | null {
   const byId = indexById(tokens);
   const r = getRange(byId, targetStartId, targetEndId);
@@ -218,27 +262,31 @@ export function applyFormatBreak(
   const tE = tokens[r.ei].end;
   const prefix = text.slice(0, tS).replace(/[ \t]+$/g, "");
   const suffix = text.slice(tE).replace(/^[ \t]+/g, "");
-  // If the command spans to a sentence boundary, the suffix may start with
-  // leftover punctuation (". ", ", "). Only strip leading ",;:" — never a
-  // sentence-final period that belongs to the prefix side. Keep it minimal:
-  const suffixTrimmed = suffix.replace(/^[,;:]\s*/g, "");
+  // The suffix can start with punctuation that belonged to the command
+  // itself: a trailing comma/semicolon/colon, or the full stop that ended
+  // the spoken sentence ("New paragraph. Hi" → break, not a stray "." at
+  // the new paragraph). Only a single dot followed by whitespace or the end
+  // of the text is absorbed, so an ellipsis after the command keeps its dots.
+  const suffixTrimmed = suffix
+    .replace(/^[,;:]\s*/g, "")
+    .replace(/^\.(?=\s|$)\s*/, "");
 
   if (!prefix.trim()) {
     // Command at the very start: no leading break.
-    if (op === "bullet_break") return (`- ${suffixTrimmed}`).trimEnd();
+    if (op === "bullet") return (`- ${suffixTrimmed}`).trimEnd();
     return suffixTrimmed;
   }
   if (!suffixTrimmed.trim()) {
     return prefix.trimEnd();
   }
-  if (op === "paragraph_break") return `${prefix.trimEnd()}\n\n${suffixTrimmed}`;
-  if (op === "line_break") return `${prefix.trimEnd()}\n${suffixTrimmed}`;
+  if (op === "paragraph") return `${prefix.trimEnd()}\n\n${suffixTrimmed}`;
+  if (op === "line") return `${prefix.trimEnd()}\n${suffixTrimmed}`;
   return `${prefix.trimEnd()}\n- ${suffixTrimmed}`;
 }
 
 /**
  * Dispatch a validated JevDecision. Returns the edited text, or null when
- * the decision is keep/unsupported/invalid (caller must preserve original).
+ * the decision is keep/invalid (caller must preserve original).
  */
 export function applyDecision(
   text: string,
@@ -247,31 +295,30 @@ export function applyDecision(
 ): string | null {
   const v = validateDecision(tokens, d);
   if (!v.ok) return null;
-  switch (d.operation) {
+  switch (d.op.value) {
     case "keep":
-    case "unsupported":
       return null;
     case "delete":
-      return applyDelete(text, tokens, d.target_start, d.target_end);
-    case "replace_from_source":
+      return applyDelete(text, tokens, d.a.value, d.b.value);
+    case "replace":
       return applyReplaceFromSource(
         text,
         tokens,
-        d.target_start,
-        d.target_end,
-        d.source_start,
-        d.source_end,
-        d.cleanup_start,
+        d.a.value,
+        d.b.value,
+        d.c.value,
+        d.d.value,
+        d.e.value,
       );
-    case "paragraph_break":
-    case "line_break":
-    case "bullet_break":
+    case "paragraph":
+    case "line":
+    case "bullet":
       return applyFormatBreak(
         text,
         tokens,
-        d.target_start,
-        d.target_end,
-        d.operation,
+        d.a.value,
+        d.b.value,
+        d.op.value,
       );
     default:
       return null;

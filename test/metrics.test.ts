@@ -16,6 +16,7 @@ describe("fixture metrics", () => {
       model: "typesafe/jev-1.13",
       apiKey: "test",
       confidenceThreshold: 0.8,
+      spanConfidenceThreshold: 0.4,
       maxIterations: 3,
       requestTimeoutMs: 1000,
     };

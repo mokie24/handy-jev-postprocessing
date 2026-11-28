@@ -10,6 +10,7 @@ import type {
   JevDecision,
   ProcessResult,
   ProcessorConfig,
+  SelectedValue,
 } from "./types.js";
 
 function liveDecideFn(opts: ProcessorConfig): JevDecideFn {
@@ -22,11 +23,37 @@ function liveDecideFn(opts: ProcessorConfig): JevDecideFn {
     });
 }
 
+function belowThreshold(v: SelectedValue, threshold: number): boolean {
+  return !Number.isFinite(v.confidence) || v.confidence < threshold;
+}
+
+/**
+ * Fields Jev must be confident about for the chosen operation.
+ * keep needs only op (and keeps regardless — the fallback is identical);
+ * delete/formatting need op + target span; replace needs all six.
+ */
+export function requiredFields(d: JevDecision): SelectedValue[] {
+  switch (d.op.value) {
+    case "keep":
+      return [d.op];
+    case "delete":
+    case "paragraph":
+    case "line":
+    case "bullet":
+      return [d.op, d.a, d.b];
+    case "replace":
+      return [d.op, d.a, d.b, d.c, d.d, d.e];
+    default:
+      return [d.op];
+  }
+}
+
 /** Apply at most one Jev decision to `current`. Never throws. */
 export async function processOnce(
   current: string,
   decide: JevDecideFn,
   confidenceThreshold: number,
+  spanConfidenceThreshold = 0.4,
 ): Promise<{ text: string; applied: boolean; decision: JevDecision | null; reason: string }> {
   try {
     if (!current || !current.trim()) {
@@ -37,23 +64,30 @@ export async function processOnce(
       return { text: current, applied: false, decision: null, reason: "no tokens" };
     }
     const decision = await decide(current, tokens);
-    if (decision.operation === "keep" || decision.operation === "unsupported") {
+    if (decision.op.value === "keep") {
       return {
         text: current,
         applied: false,
         decision,
-        reason: decision.operation,
+        reason: decision.op.value,
       };
     }
-    if (
-      !Number.isFinite(decision.confidence) ||
-      decision.confidence < confidenceThreshold
-    ) {
+    if (belowThreshold(decision.op, confidenceThreshold)) {
       return {
         text: current,
         applied: false,
         decision,
-        reason: `low confidence ${decision.confidence}`,
+        reason: `low confidence ${decision.op.confidence}`,
+      };
+    }
+    const needed = requiredFields(decision).slice(1);
+    const weak = needed.find((f) => belowThreshold(f, spanConfidenceThreshold));
+    if (weak) {
+      return {
+        text: current,
+        applied: false,
+        decision,
+        reason: `low span confidence ${weak.confidence}`,
       };
     }
     const v = validateDecision(tokens, decision);
@@ -103,7 +137,12 @@ export async function processTranscript(
     const cap = Math.max(1, Math.min(10, opts.maxIterations));
     for (let i = 0; i < cap; i++) {
       iterations++;
-      const r = await processOnce(current, decideFn, opts.confidenceThreshold);
+      const r = await processOnce(
+        current,
+        decideFn,
+        opts.confidenceThreshold,
+        opts.spanConfidenceThreshold,
+      );
       lastDecision = r.decision ?? lastDecision;
       jevInputTokens += r.decision?.usage?.input_tokens ?? 0;
       jevOutputTokens += r.decision?.usage?.output_tokens ?? 0;

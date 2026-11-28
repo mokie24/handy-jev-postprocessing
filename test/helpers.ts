@@ -5,7 +5,7 @@
  * without network.
  */
 import { tokenize } from "../src/tokenizer.js";
-import type { JevDecideFn, JevDecision } from "../src/types.js";
+import type { JevDecideFn, JevDecision, SelectedValue } from "../src/types.js";
 
 export function idOf(text: string, surface: string, occurrence = 0): string {
   const tokens = tokenize(text);
@@ -16,103 +16,84 @@ export function idOf(text: string, surface: string, occurrence = 0): string {
   return hits[occurrence].id;
 }
 
+function sel(value: string, confidence = 0.95): SelectedValue {
+  return { value, confidence };
+}
+
 export function d(over: Partial<JevDecision>): JevDecision {
   return {
-    operation: "keep",
-    target_start: "none",
-    target_end: "none",
-    source_start: "none",
-    source_end: "none",
-    cleanup_start: "none",
-    confidence: 0.95,
+    op: sel("keep"),
+    a: sel("none"),
+    b: sel("none"),
+    c: sel("none"),
+    d: sel("none"),
+    e: sel("none"),
     ...over,
   };
+}
+
+function replace(
+  raw: string,
+  target: string,
+  source: string,
+  cleanup: string,
+  targetOcc = 0,
+  sourceOcc = 0,
+  cleanupOcc = 0,
+): JevDecision {
+  return d({
+    op: sel("replace"),
+    a: sel(idOf(raw, target, targetOcc)),
+    b: sel(idOf(raw, target, targetOcc)),
+    c: sel(idOf(raw, source, sourceOcc)),
+    d: sel(idOf(raw, source, sourceOcc)),
+    e: sel(idOf(raw, cleanup, cleanupOcc)),
+  });
 }
 
 export function idealMock(): JevDecideFn {
   return async (raw) => {
     if (raw === "The meeting is Thursday, sorry, Friday.") {
-      return d({
-        operation: "replace_from_source",
-        target_start: idOf(raw, "Thursday"),
-        target_end: idOf(raw, "Thursday"),
-        source_start: idOf(raw, "Friday"),
-        source_end: idOf(raw, "Friday"),
-        cleanup_start: idOf(raw, "sorry"),
-        confidence: 0.95,
-      });
+      return replace(raw, "Thursday", "Friday", "sorry");
     }
     if (raw === "The meeting is Thursday, sorry, Friday at three.") {
-      return d({
-        operation: "replace_from_source",
-        target_start: idOf(raw, "Thursday"),
-        target_end: idOf(raw, "Thursday"),
-        source_start: idOf(raw, "Friday"),
-        source_end: idOf(raw, "Friday"),
-        cleanup_start: idOf(raw, "sorry"),
-        confidence: 0.95,
-      });
+      return replace(raw, "Thursday", "Friday", "sorry");
     }
     if (raw === "I need fifteen, no, fifty copies.") {
-      return d({
-        operation: "replace_from_source",
-        target_start: idOf(raw, "fifteen"),
-        target_end: idOf(raw, "fifteen"),
-        source_start: idOf(raw, "fifty"),
-        source_end: idOf(raw, "fifty"),
-        cleanup_start: idOf(raw, "no"),
-        confidence: 0.95,
-      });
+      return replace(raw, "fifteen", "fifty", "no");
     }
     if (raw === "Book four tickets. No, three.") {
-      return d({
-        operation: "replace_from_source",
-        target_start: idOf(raw, "four"),
-        target_end: idOf(raw, "four"),
-        source_start: idOf(raw, "three"),
-        source_end: idOf(raw, "three"),
-        cleanup_start: idOf(raw, "No"),
-        confidence: 0.95,
-      });
+      return replace(raw, "four", "three", "No");
     }
     if (raw === "I I think that works.") {
       return d({
-        operation: "delete",
-        target_start: idOf(raw, "I", 0),
-        target_end: idOf(raw, "I", 0),
-        confidence: 0.95,
+        op: sel("delete"),
+        a: sel(idOf(raw, "I", 0)),
+        b: sel(idOf(raw, "I", 0)),
       });
     }
     if (raw === "Project update new paragraph migration is complete.") {
       return d({
-        operation: "paragraph_break",
-        target_start: idOf(raw, "new"),
-        target_end: idOf(raw, "paragraph"),
-        confidence: 0.95,
+        op: sel("paragraph"),
+        a: sel(idOf(raw, "new")),
+        b: sel(idOf(raw, "paragraph")),
       });
     }
     if (raw === "Meet Peter Thursday, sorry Friday, at five, actually six.") {
-      return d({
-        operation: "replace_from_source",
-        target_start: idOf(raw, "Thursday"),
-        target_end: idOf(raw, "Thursday"),
-        source_start: idOf(raw, "Friday"),
-        source_end: idOf(raw, "Friday"),
-        cleanup_start: idOf(raw, "sorry"),
-        confidence: 0.95,
-      });
+      return replace(raw, "Thursday", "Friday", "sorry");
     }
     if (raw === "Meet Peter Friday, at five, actually six.") {
-      return d({
-        operation: "replace_from_source",
-        target_start: idOf(raw, "five"),
-        target_end: idOf(raw, "five"),
-        source_start: idOf(raw, "six"),
-        source_end: idOf(raw, "six"),
-        cleanup_start: idOf(raw, "actually"),
-        confidence: 0.95,
-      });
+      return replace(raw, "five", "six", "actually");
     }
-    return d({ operation: "keep", confidence: 0.99 });
+    if (raw === "Well... Thursday, sorry, Friday.") {
+      return replace(raw, "Thursday", "Friday", "sorry");
+    }
+    if (raw === "Wir fahren nach München, sorry, Berlin.") {
+      return replace(raw, "München", "Berlin", "sorry");
+    }
+    if (raw === "José kommt Donnerstag, sorry Freitag.") {
+      return replace(raw, "Donnerstag", "Freitag", "sorry");
+    }
+    return d({ op: sel("keep", 0.99) });
   };
 }

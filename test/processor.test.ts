@@ -5,12 +5,17 @@ import { tokenize } from "../src/tokenizer.js";
 import { d, idOf, idealMock } from "./helpers.js";
 import type { JevDecideFn } from "../src/types.js";
 
-const keepMock: JevDecideFn = async () => d({ operation: "keep", confidence: 0.99 });
+function sel(value: string, confidence = 0.99) {
+  return { value, confidence };
+}
+
+const keepMock: JevDecideFn = async () => d({ op: sel("keep") });
 
 const baseOpts = {
   model: "typesafe/jev-1.13",
   apiKey: "test",
   confidenceThreshold: 0.8,
+  spanConfidenceThreshold: 0.4,
   maxIterations: 3,
   requestTimeoutMs: 1000,
 };
@@ -23,14 +28,13 @@ describe("processor: single pass guards", () => {
     expect(r.applied).toBe(false);
   });
 
-  it("keeps on low confidence", async () => {
+  it("keeps on low operation confidence", async () => {
     const raw = "I I think that works.";
     const low: JevDecideFn = async () =>
       d({
-        operation: "delete",
-        target_start: idOf(raw, "I", 0),
-        target_end: idOf(raw, "I", 0),
-        confidence: 0.5,
+        op: sel("delete", 0.5),
+        a: sel(idOf(raw, "I", 0), 0.5),
+        b: sel(idOf(raw, "I", 0), 0.5),
       });
     const r = await processOnce(raw, low, 0.8);
     expect(r.text).toBe(raw);
@@ -38,26 +42,50 @@ describe("processor: single pass guards", () => {
     expect(r.reason).toMatch(/confidence/);
   });
 
+  it("keeps when a required span confidence is low", async () => {
+    const raw = "The meeting is Thursday, sorry, Friday.";
+    const weakSpan: JevDecideFn = async () =>
+      d({
+        op: sel("replace", 0.95),
+        a: sel(idOf(raw, "Thursday"), 0.95),
+        b: sel(idOf(raw, "Thursday"), 0.95),
+        c: sel(idOf(raw, "Friday"), 0.2),
+        d: sel(idOf(raw, "Friday"), 0.95),
+        e: sel(idOf(raw, "sorry"), 0.95),
+      });
+    const r = await processOnce(raw, weakSpan, 0.8, 0.4);
+    expect(r.text).toBe(raw);
+    expect(r.applied).toBe(false);
+    expect(r.reason).toMatch(/confidence/);
+  });
+
+  it("applies when spans meet the lower span threshold", async () => {
+    const raw = "The meeting is Thursday, sorry, Friday.";
+    const modest: JevDecideFn = async () =>
+      d({
+        op: sel("replace", 0.95),
+        a: sel(idOf(raw, "Thursday"), 0.51),
+        b: sel(idOf(raw, "Thursday"), 0.54),
+        c: sel(idOf(raw, "Friday"), 0.59),
+        d: sel(idOf(raw, "Friday"), 0.46),
+        e: sel(idOf(raw, "sorry"), 0.87),
+      });
+    const r = await processOnce(raw, modest, 0.8, 0.4);
+    expect(r.text).toBe("The meeting is Friday.");
+    expect(r.applied).toBe(true);
+  });
+
   it("keeps on invalid spans", async () => {
     const raw = "Hello world.";
     const bad: JevDecideFn = async () =>
       d({
-        operation: "delete",
-        target_start: "W099",
-        target_end: "W099",
-        confidence: 0.99,
+        op: sel("delete", 0.99),
+        a: sel("99", 0.99),
+        b: sel("99", 0.99),
       });
     const r = await processOnce(raw, bad, 0.8);
     expect(r.text).toBe(raw);
     expect(r.applied).toBe(false);
-  });
-
-  it("keeps on unsupported", async () => {
-    const raw = "Make that more professional.";
-    const un: JevDecideFn = async () =>
-      d({ operation: "unsupported", confidence: 0.99 });
-    const r = await processOnce(raw, un, 0.8);
-    expect(r.text).toBe(raw);
   });
 
   it("falls back to original when decide throws", async () => {
@@ -101,10 +129,9 @@ describe("processor: corrections with ideal Jev", () => {
       // always propose deleting the first token (keeps changing text)
       const t = tokenize(raw)[0];
       return d({
-        operation: "delete",
-        target_start: t.id,
-        target_end: t.id,
-        confidence: 0.99,
+        op: sel("delete", 0.99),
+        a: sel(t.id, 0.99),
+        b: sel(t.id, 0.99),
       });
     };
     const r = await processTranscript("a b c d e f g.", { ...baseOpts, maxIterations: 2 }, always);

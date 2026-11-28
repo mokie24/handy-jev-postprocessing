@@ -17,33 +17,9 @@
 import Fastify from "fastify";
 import { z } from "zod";
 import { loadConfig } from "./config.js";
-import { processTranscript } from "./processor.js";
+import { resolveOneCall } from "./resolver.js";
 
 export const HANDY_MODEL_ID = "jev-dictation";
-
-/**
- * Tiny exact-match cache: if the same transcript arrives twice (e.g. Handy
- * sends a transcribe pass and a process pass), the repeat is answered with
- * zero new Jev calls. Bounded FIFO; restart clears it. Cached values are
- * final texts, so hits are behavior-identical to recomputing.
- */
-const recentResults = new Map<string, string>();
-const CACHE_MAX = 200;
-
-function cacheSet(raw: string, finalText: string): void {
-  if (!recentResults.has(raw) && recentResults.size >= CACHE_MAX) {
-    const oldest = recentResults.keys().next();
-    if (!oldest.done) recentResults.delete(oldest.value);
-  }
-  recentResults.set(raw, finalText);
-}
-
-/** Test hooks for the repeat cache. */
-export const __cache = {
-  set: cacheSet,
-  clear: () => recentResults.clear(),
-  size: () => recentResults.size,
-};
 
 /**
  * In-flight dedup: concurrent identical transcripts share one processing
@@ -51,6 +27,12 @@ export const __cache = {
  * Behavior-identical to sequential processing; failures fall back per call.
  */
 const inFlight = new Map<string, Promise<string>>();
+
+/** Test hook for in-flight dedup. */
+export const __cache = {
+  clear: () => inFlight.clear(),
+  size: () => inFlight.size,
+};
 
 export function processDeduped(raw: string): Promise<string> {
   const existing = inFlight.get(raw);
@@ -62,13 +44,12 @@ export function processDeduped(raw: string): Promise<string> {
   const config = loadConfig();
   const run = (async (): Promise<string> => {
     if (!config.apiKey) return raw;
-    const result = await processTranscript(raw, config);
-    cacheSet(raw, result.text);
+    const result = await resolveOneCall(raw, config);
     // One line per request: no transcript content, no key. jevIn/jevOut
     // make duplicate or looping cost visible at a glance.
     // eslint-disable-next-line no-console
     console.log(
-      `[chat] chars=${raw.length} outcome=${result.appliedEdits > 0 ? "edited" : result.stoppedReason} iterations=${result.iterations} jevIn=${result.jevInputTokens} jevOut=${result.jevOutputTokens} ms=${result.latencyMs}`,
+      `[chat] chars=${raw.length} outcome=${result.appliedEdits > 0 ? "edited" : result.stoppedReason} iterations=${result.jevCalls} jevIn=${result.jevInputTokens} jevOut=${result.jevOutputTokens} ms=${result.latencyMs}`,
     );
     return result.text;
   })();
@@ -174,16 +155,8 @@ export function buildApp() {
       return reply.send(chatCompletion(""));
     }
 
-    // Exact repeat: free answer, no new Jev call.
-    const hit = recentResults.get(raw);
-    if (hit !== undefined) {
-      // eslint-disable-next-line no-console
-      console.log(`[chat] chars=${raw.length} cache=hit`);
-      return reply.send(chatCompletion(hit));
-    }
-
-    const config = loadConfig();
     // No key (dev / step 2 passthrough check): echo input unchanged.
+    const config = loadConfig();
     if (!config.apiKey) {
       return reply.send(chatCompletion(raw));
     }
