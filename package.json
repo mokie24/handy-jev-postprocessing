@@ -20,7 +20,7 @@
     "eval:roles": "tsx scripts/eval-roles.ts"
   },
   "dependencies": {
-    "fastify": "^5.3.1",
+    "fastify": "^5.12.6",
     "zod": "^3.23.8"
   },
   "devDependencies": {
